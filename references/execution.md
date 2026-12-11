@@ -1,32 +1,29 @@
-# 执行顺序与并行
+# 执行
 
-先列 action 节点，再划分批次。
+计划由 `sk-orch build` 和 MCP `skill_plan` 生成，两边对同一任务必须得到同一 DAG。执行由 `sk-orch run` 和 `skill_run` 完成，不把节点交回宿主。
 
-每个节点写下：`id`、`skill`、`depends_on`、`read_only`（yes / no / unknown）、`resource_key`（没有则写 none）。
+## 策略
 
-依赖来自数据关系，不来自目录顺序。A 的产出是 B 的输入时，B 依赖 A。出现环就删掉增益更低的那条边或那个 skill，并在回执里说明。
+- `efficiency_first`：只保留真实数据依赖，同一批里能并行的只读节点放在一起。
+- `quality_first`：检查、审计、测试、审查类节点排在产出节点之后。
+- `simplicity_first`：默认。去掉高增益旁路，只留最短路径。
 
-## 什么能同一轮并行
+Kahn 算法发现环就拒绝计划。`input_bindings` 必须指向已选上游的输出字段。`conflicts_with` 不能同时出现在计划里。
 
-同一批里同时满足下面三条，才可以在同一轮发起：
+## 节点顺序
 
-- 都不依赖本批其他节点，也不依赖尚未完成的节点。
-- `read_only` 都是 yes。
-- 没有相同的 `resource_key`。
+每个要跑的节点严格按这个顺序：
 
-以下情况单独执行，即使看起来互不依赖：
-
-- `read_only` 是 no 或 unknown。
-- `read_only` 是 no，且 `resource_key` 相同。相同键必须串行，不能因为排进了同一批就并发。
-- 该 skill 会发消息、写仓库、改权限、部署或删除。
-
-`idempotent` 不是 yes 时，失败不重试。是 yes 时最多再试一次。不要自己发明超时后的循环重试。
+1. 绑定输入。`{变量}` 用这份输入渲染 `resource_key`。
+2. 审批。`read_only: false` 未经批准就失败，脚本不会启动。
+3. 加锁。同一渲染后的 `resource_key` 用本地文件锁串行。同批只读节点用 asyncio 并发，不加这把锁。
+4. 执行。`llm_only` 走可替换 LLM 端口，单次结构化输出，不跑脚本。`script_only` 在受限子进程跑 `entrypoint`，stdin/stdout 为 JSON，工作目录限在该 skill 内，环境变量只留白名单。`hybrid` 最多 `max_turns` 轮，且只能跑声明的入口脚本。
+5. 校验输出包含 `io_schema.outputs`。
+6. 单节点输出超过 4KB 时全文落盘并记录 SHA-256，下游只拿摘要和路径。
+7. 写凭证。`sk-orch receipt` 查看。不支持断点续跑。
 
 ## 失败
 
-开始前标好哪个节点是关键的：它失败则目标失败。其余是非关键。
-
-- 非关键失败：结果记 `degraded`，下游如果还能用已成功的产出就继续。
-- 关键失败：依赖它的节点记 `skipped`，不要用猜测补完。
-
-脚本输出很长时，保留路径和结论，不要把整段日志贴进后续 skill 的上下文。
+- 非关键失败记 `degraded`，输出留空，不编造成功结果。下游可以继续使用其他已经成功的结果。
+- 关键失败记 `failed`。依赖它的节点记 `skipped`。
+- `idempotent: true` 时失败最多再试一次。否则不重试。

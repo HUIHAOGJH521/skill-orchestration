@@ -1,46 +1,17 @@
 #!/usr/bin/env python3
-"""Static checks for a local skill directory."""
+"""Forward to the kernel doctor. Rules live in core.schema and core.doctor."""
 
 from __future__ import annotations
 
-import argparse
-import json
 import sys
 from pathlib import Path
 
-from skilllib import configure_stdio, diagnose, load_roots
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-
-def main(argv: list[str] | None = None) -> int:
-    configure_stdio()
-    parser = argparse.ArgumentParser(description="Check SKILL.md names, duplicates, and metadata.")
-    parser.add_argument("paths", nargs="+", help="Skill file, skill directory, or skills root")
-    parser.add_argument("--json", action="store_true", help="Print JSON")
-    args = parser.parse_args(argv)
-    records, notes = load_roots([Path(path) for path in args.paths])
-    errors, warnings = diagnose(records)
-    for note in notes:
-        warnings.append(note)
-    if args.json:
-        json.dump(
-            {"count": len(records), "errors": errors, "warnings": warnings},
-            sys.stdout,
-            ensure_ascii=False,
-            indent=2,
-        )
-        sys.stdout.write("\n")
-    else:
-        print(f"skills: {len(records)}")
-        print(f"errors: {len(errors)}")
-        for item in errors:
-            print(f"- {item}")
-        print(f"warnings: {len(warnings)}")
-        for item in warnings:
-            print(f"- {item}")
-        if not errors and not warnings:
-            print("ok")
-    return 1 if errors else 0
+from adapters.embedded.cli import main  # noqa: E402
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(["doctor", *sys.argv[1:]]))

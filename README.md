@@ -1,43 +1,39 @@
 # skill-orchestration
 
-渐进发现、剪枝、融合并受控并行本地 Agent Skill。任务跨多个 skill 时，先读目录，只展开选中的 `SKILL.md`，而不是把整个技能库注入上下文。
+Phase 1 嵌入式 Skill 编排内核。任务跨多个 skill 时，先索引 frontmatter，按软硬上限剪枝，融合 policy，再由引擎执行 action DAG。
 
-这是给 Agent 安装的 skill，不是常驻编排服务。没有队列、数据库或 HTTP API。
+这不是常驻服务。没有 Postgres、Redis、FastAPI、Worker、断点续跑、热路径缓存或复合 skill 结晶。
 
-## 安装
+## 要求
 
-克隆到客户端实际加载的 skills 目录，文件夹名保持 `skill-orchestration`，`SKILL.md` 放在该目录根上。
-
-```powershell
-git clone https://github.com/HUIHAOGJH521/skill-orchestration.git "$env:USERPROFILE\.agents\skills\skill-orchestration"
-```
-
-也可以放到：
-
-- `%USERPROFILE%\.cursor\skills\skill-orchestration`
-- 某个项目的 `.cursor/skills/skill-orchestration`
-
-## 使用
-
-对复杂任务直接说「融合这些 skill」或「这几个 skill 一起做」。Agent 应先跑索引，再决定读哪些正文。
+Python 3.11+、Pydantic v2。测试用 pytest，不访问网络，不调用付费模型。
 
 ```powershell
-python scripts/index_skills.py path\to\skills-root
-python scripts/doctor.py path\to\skills-root
+py -3.13 -m pip install -e ".[dev]"
+py -3.13 -m pytest
 ```
 
-`index_skills.py` 只输出 frontmatter。`doctor.py` 检查缺字段、非法名称、重名、描述过长和写 skill 缺少 `resource_key`。有 error 时退出码为 1。
+## 命令
 
-只有 `name` 和 `description` 的现有 skill 可以编进目录。`type`、`read_only`、`resource_key`、`anti_triggers`、`conflicts_with` 是可选扩展，见 [references/contract.md](references/contract.md)。
+`sk-orch`（或 `python -m adapters.embedded.cli`）：
 
-## 开发
+- `trust <dir>` 把目录写入本地信任名单
+- `index <skills-root>` 扁平索引。未信任目录不进入可执行索引
+- `doctor <skills-root>` 拦截缺字段、互斥共存、依赖环、泛化锁键
+- `build --skills <dir> --task "..."` 计划
+- `run --skills <dir> --task "..."` 执行。写节点默认要确认，`--auto-approve` 才跳过
+- `receipt` 查看凭证
 
-需要 Python 3.10+，没有第三方依赖。
+没有 `resume`。
 
-```powershell
-python -m unittest discover -s tests -v
-```
+MCP 工具是 `skill_index`、`skill_plan`、`skill_run`。没有 `skill_resume`。`build` 与 `skill_plan` 对同一任务给出同一 DAG。`run` 与 `skill_run` 在同一批准集合下结果一致。
 
-## 许可
+`scripts/index_skills.py` 和 `scripts/doctor.py` 转到内核，frontmatter 只以 `core/schema.py` 为准。
 
-MIT
+## 布局
+
+- `core/schema.py` 契约
+- `core/indexer.py` `doctor.py` `retriever.py` `fuser.py` `planner.py` `executor.py`
+- `adapters/embedded/` CLI、MCP 处理函数、SQLite、文件锁、嵌入式审批、假 LLM
+
+端口是 `StateStore`、`LockProvider`、`ApprovalGate`、`LLMClient`。本阶段的实现是 SQLite、本地文件锁、上面的审批，以及测试用假 LLM。
