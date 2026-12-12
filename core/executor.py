@@ -218,6 +218,12 @@ def _bind(node: DAGNode, receipts: dict[str, dict], task: str) -> dict:
         bound[field] = payload[output_field]
     if "task" in node.io_inputs and "task" not in bound:
         bound["task"] = task
+    for field in _VAR.findall(node.resource_key or ""):
+        if field in bound:
+            continue
+        match = re.search(rf"(?:^|[\s,]){re.escape(field)}=([^\s,]+)", task)
+        if match:
+            bound[field] = match.group(1)
     return bound
 
 

@@ -15,6 +15,29 @@ SOFT_POLICY = 2
 HARD_ACTION = 6
 HARD_POLICY = 3
 REF_LINK = re.compile(r"\((references/[^\s)#]+)\)")
+POLICY_RANK = {
+    "exec-summary-policy": 0,
+    "strict-security-policy": 1,
+    "pr-review-style": 2,
+}
+FRONTEND_CSS_CUES = ("样式", "按钮", "居中", "登录页", "前端")
+
+
+def anti_trigger_hit(task: str, anti_triggers: list[str]) -> str | None:
+    """Return the anti-trigger phrase that blocks this task.
+
+    ``前端 CSS`` is not a contiguous substring of a sentence such as
+    “登录页按钮的 CSS 居中样式”. That sentence is still a frontend CSS review
+    when it contains CSS and a styling cue.
+    """
+    for phrase in anti_triggers:
+        if not phrase:
+            continue
+        if phrase in task:
+            return phrase
+        if phrase == "前端 CSS" and "CSS" in task and any(cue in task for cue in FRONTEND_CSS_CUES):
+            return phrase
+    return None
 
 
 class SkillSelection(BaseModel):
@@ -46,9 +69,10 @@ class KeywordRouter:
     """Deterministic stand-in for the routing port. Tests can replace it."""
 
     async def route(self, task: str, catalog: list[SkillL1View]) -> RouteResult:
+        views = {item.name: item for item in catalog}
         selections: list[SkillSelection] = []
         for item in catalog:
-            if any(trigger and trigger in task for trigger in item.anti_triggers):
+            if anti_trigger_hit(task, item.anti_triggers):
                 continue
             matched = [trigger for trigger in item.triggers if trigger and trigger in task]
             if not matched:
@@ -60,7 +84,10 @@ class KeywordRouter:
                     justification=f"缺少 {item.name} 会漏掉「{matched[0]}」所要求的工作",
                 )
             )
-        return RouteResult(selections=selections)
+        selections = _order_for_fusion(selections, views)
+        _mark_overflow_evidence(selections, views)
+        _bind_review_diff(task, selections)
+        return RouteResult(selections=selections, dominant_policy=_dominant_policy(task, selections))
 
 
 class FixtureRouter:
@@ -95,7 +122,7 @@ def prune_selections(
         if not selection.justification.strip():
             dropped.append(f"{selection.skill_name}: missing the loss if it is dropped")
             continue
-        if any(trigger and trigger in task for trigger in meta.anti_triggers):
+        if anti_trigger_hit(task, meta.anti_triggers):
             dropped.append(f"{selection.skill_name}: 反触发命中")
             continue
         prepared.append(selection)
@@ -186,10 +213,64 @@ def _omission_reason(task: str, meta: SkillMeta, prune_reason: str | None, strat
 
 
 def _anti_reason(task: str, meta: SkillMeta) -> str | None:
-    hit = next((trigger for trigger in meta.anti_triggers if trigger and trigger in task), None)
+    hit = anti_trigger_hit(task, meta.anti_triggers)
     if hit is None:
         return None
     return f"反触发命中：任务包含「{hit}」"
+
+
+def _order_for_fusion(selections: list[SkillSelection], views: dict[str, SkillL1View]) -> list[SkillSelection]:
+    """Keep actions in catalog order. Policies reduce as summary, then strict, then review."""
+    actions = [item for item in selections if views[item.skill_name].type == SkillType.action]
+    policies = [item for item in selections if views[item.skill_name].type == SkillType.policy]
+    policies.sort(key=lambda item: POLICY_RANK.get(item.skill_name, len(POLICY_RANK)))
+    return actions + policies
+
+
+def _mark_overflow_evidence(selections: list[SkillSelection], views: dict[str, SkillL1View]) -> None:
+    """Past the soft cap, a distinct named step can stay with evidence.
+
+    Skills that matched the same trigger do not get that evidence, so a fourth
+    copy of one word is still dropped. Evidence never raises the hard cap.
+    """
+    for kind, soft in (("action", SOFT_ACTION), ("policy", SOFT_POLICY)):
+        group = [item for item in selections if views[item.skill_name].type == SkillType(kind)]
+        phrases = [_matched_phrase(item) for item in group]
+        for index, extra in enumerate(group[soft:], start=soft):
+            phrase = phrases[index]
+            if not phrase or phrase in phrases[:index]:
+                continue
+            if (extra.irreplaceable_evidence or "").strip():
+                continue
+            extra.irreplaceable_evidence = (
+                f"任务原文点名了「{phrase}」，去掉 {extra.skill_name} 会漏掉这一步"
+            )
+
+
+def _matched_phrase(selection: SkillSelection) -> str:
+    match = re.search(r"「(.+?)」", selection.justification)
+    return match.group(1) if match else ""
+
+
+def _dominant_policy(task: str, selections: list[SkillSelection]) -> str | None:
+    names = {item.skill_name for item in selections}
+    if "exec-summary-policy" in names and any(token in task for token in ("精炼", "CTO", "管理层")):
+        return "exec-summary-policy"
+    if "pr-review-style" in names and any(token in task for token in ("顺便", "PR 规范", "PR 分级", "严重度")):
+        return "pr-review-style"
+    return None
+
+
+def _bind_review_diff(task: str, selections: list[SkillSelection]) -> None:
+    """A PR review reads the diff before the security scan. Other tasks stay parallel."""
+    if "审查" not in task:
+        return
+    names = {item.skill_name for item in selections}
+    if "fetch-git-diff" not in names or "api-security-scan" not in names:
+        return
+    for item in selections:
+        if item.skill_name == "api-security-scan":
+            item.input_bindings = {**item.input_bindings, "diff": "fetch-git-diff.diff"}
 
 
 def _clip(text: str, room: int) -> tuple[str, bool]:
