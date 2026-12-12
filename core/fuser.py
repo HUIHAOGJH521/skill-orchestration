@@ -133,6 +133,78 @@ def _compact(dominant: str, recessive: str) -> str:
     )
 
 
+def _lead_sentence(text: str, limit: int = 180) -> str:
+    line = text.strip().splitlines()[0] if text.strip() else ""
+    match = re.match(r"^.+?[。！？!?]", line)
+    sentence = match.group(0) if match else line
+    return sentence[:limit]
+
+
+def _collapse_phrase_runs(text: str) -> str:
+    """Collapse a phrase that is repeated back-to-back, keeping one copy."""
+    for _ in range(8):
+        collapsed = _collapse_phrase_once(text)
+        if collapsed == text:
+            return text
+        text = collapsed
+    return text
+
+
+def _collapse_phrase_once(text: str) -> str:
+    count = len(text)
+    index = 0
+    parts: list[str] = []
+    while index < count:
+        best_size = 0
+        best_reps = 1
+        max_size = min(160, (count - index) // 2)
+        for size in range(max_size, 1, -1):
+            chunk = text[index : index + size]
+            if not chunk.strip():
+                continue
+            reps = 1
+            while index + (reps + 1) * size <= count and text[index + reps * size : index + (reps + 1) * size] == chunk:
+                reps += 1
+            if reps >= 2:
+                best_size = size
+                best_reps = reps
+                break
+        if best_size:
+            parts.append(text[index : index + best_size])
+            index += best_reps * best_size
+            continue
+        parts.append(text[index])
+        index += 1
+    return "".join(parts)
+
+
+def compress_repeated_text(text: str) -> str:
+    """Keep one copy of a consecutive repeated phrase, and one copy of each sentence."""
+    seen: set[str] = set()
+    lines: list[str] = []
+    for line in text.split("\n"):
+        if not line.strip() or line.lstrip().startswith("##"):
+            lines.append(line)
+            continue
+        collapsed = _collapse_phrase_runs(line)
+        parts = re.findall(r"[^。！？!?]+[。！？!?]?", collapsed)
+        if not parts:
+            lines.append(collapsed)
+            continue
+        kept: list[str] = []
+        for part in parts:
+            key = part.strip()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            kept.append(key)
+        lines.append("".join(kept))
+    compressed = "\n".join(lines).strip()
+    if text.endswith("\n"):
+        compressed += "\n"
+    return compressed
+
+
 def fuse_pair(
     dominant_name: str,
     dominant_text: str,
@@ -155,7 +227,7 @@ def fuse_pair(
     if dom_validation:
         validation_lines.append(dom_validation)
     if rec_validation and rec_validation != dom_validation:
-        validation_lines.append(f"补充自 {recessive_name}: {rec_validation.splitlines()[0][:180]}")
+        validation_lines.append(f"补充自 {recessive_name}: {_lead_sentence(rec_validation)}")
     if not validation_lines:
         validation_lines.append(f"同时覆盖 {dominant_name} 与 {recessive_name}。")
 
@@ -238,7 +310,15 @@ def fuse_pair(
         ],
         anti_patterns=["do not concatenate both parent bodies"],
     )
-    return accept_fusion(fused, {dominant_name: dominant_text, recessive_name: recessive_text})
+    accepted = accept_fusion(fused, {dominant_name: dominant_text, recessive_name: recessive_text})
+    compressed = compress_repeated_text(accepted.merged_instructions)
+    if compressed == accepted.merged_instructions:
+        return accepted
+    accepted.merged_instructions = compressed
+    failures = gate_failures(accepted, {dominant_name: dominant_text, recessive_name: recessive_text})
+    if failures:
+        raise FusionRejected(["压缩重复句后未通过融合门禁：" + item for item in failures])
+    return accepted
 
 
 def passthrough_policy(name: str, text: str) -> FusedPolicy:

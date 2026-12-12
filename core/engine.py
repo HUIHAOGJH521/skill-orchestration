@@ -5,13 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.doctor import diagnose, doctor_files
-from core.errors import DoctorError, ExecutionRejected, PlanRejected
+from core.errors import DoctorError, ExecutionRejected, FusionRejected, PlanRejected
 from core.executor import execute_dag
 from core.fuser import fuse_policies
 from core.indexer import IndexReport, index_skills
 from core.planner import ExecutionDAG, Strategy, plan_dag
 from core.ports import ApprovalGate, LLMClient, LockProvider, StateStore
-from core.retriever import KeywordRouter, expand_skills, prune_selections
+from core.retriever import KeywordRouter, expand_skills, indexed_omissions, prune_selections
 from core.schema import SkillL1View, SkillMeta, SkillType
 
 
@@ -100,16 +100,22 @@ class Engine:
         routed = await (router or self.router).route(
             task, [SkillL1View.from_meta(meta) for meta in report.skills]
         )
-        kept, dropped = prune_selections(task, list(routed.selections), metas)
+        kept, prune_dropped = prune_selections(task, list(routed.selections), metas)
+        before_strategy = [item.skill_name for item in kept]
         kept = _apply_strategy(strategy, kept, metas)
+        strategy_removed = [name for name in before_strategy if name not in {item.skill_name for item in kept}]
         if not any(metas[item.skill_name].type == SkillType.action for item in kept):
             raise PlanRejected("no action skills selected")
         expanded = expand_skills(kept, metas, budget=budget)
         policy_selections = [item for item in kept if metas[item.skill_name].type == SkillType.policy]
-        fused = fuse_policies(
-            [(item.skill_name, expanded[item.skill_name].text) for item in policy_selections],
-            dominant=routed.dominant_policy,
-        )
+        try:
+            fused = fuse_policies(
+                [(item.skill_name, expanded[item.skill_name].text) for item in policy_selections],
+                dominant=routed.dominant_policy,
+            )
+        except FusionRejected as exc:
+            names = "、".join(item.skill_name for item in policy_selections) or "policy"
+            raise FusionRejected([f"融合门禁失败：{names} 未进入融合", *exc.failures]) from exc
         dag = plan_dag(
             task=task,
             strategy=strategy,
@@ -118,6 +124,15 @@ class Engine:
             policy=fused,
             policy_names=[item.skill_name for item in policy_selections],
             policy_targets=routed.policy_targets,
+        )
+        entered = {node.skill_name for node in dag.nodes}
+        entered.update(item.skill_name for item in policy_selections)
+        dropped = indexed_omissions(
+            task,
+            metas,
+            entered=entered,
+            prune_dropped=prune_dropped,
+            strategy_removed=strategy_removed,
         )
         self.store.save_plan(dag.dag_id, dag.model_dump(mode="json"))
         return dag, dropped, warnings

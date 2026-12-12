@@ -60,12 +60,54 @@ def _read_json(path: Path | None) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _declared_tty(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _windows_console(fd: int) -> bool:
+    """isatty() is true for NUL on Windows. Only a real console should be asked."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError:
+        return False
+    mode = wintypes.DWORD()
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    return bool(kernel.GetConsoleMode(handle, ctypes.byref(mode)))
+
+
+def _stdin_is_interactive() -> bool:
+    stdin = sys.stdin
+    try:
+        fd = stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return _declared_tty(stdin)
+    if sys.platform == "win32":
+        return _windows_console(fd)
+    return _declared_tty(stdin)
+
+
 def _tty_prompt():
-    if not sys.stdin.isatty():
+    """Ask on a real terminal. A missing or closed stdin is a denial, not a crash."""
+    if not _stdin_is_interactive():
         return None
 
     def prompt(node_id: str, summary: str) -> bool:
-        answer = input(f"Approve write node {node_id}? {summary} [y/N] ")
+        question = f"Approve write node {node_id}? {summary} [y/N] "
+        try:
+            sys.stderr.write(question)
+            sys.stderr.flush()
+            answer = sys.stdin.readline()
+        except (EOFError, OSError, UnicodeError, ValueError):
+            return False
+        if not answer:
+            return False
         return answer.strip().lower() in {"y", "yes"}
 
     return prompt

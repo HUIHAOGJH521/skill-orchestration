@@ -238,3 +238,93 @@ def _policy_text(name: str, rule: str) -> str:
         f"## 校验\n检查 {name} 的完成标准。{pad}\n\n"
         f"## 规则\n{rule}\n"
     )
+
+
+def _policy_with_repeat(name: str, rule: str, sentence: str, times: int, phrase: str = "") -> str:
+    pad = sentence * times
+    extra = phrase * times
+    return (
+        f"## 角色\n{name} 提供唯一角色。{pad}\n\n"
+        f"## 输出骨架\n{name} 只保留一套清单。{extra}\n\n"
+        f"## 校验\n检查 {name} 的完成标准。\n\n"
+        f"## 规则\n{rule}\n"
+    )
+
+
+def test_fusion_keeps_one_copy_of_a_repeated_sentence():
+    sentence = "补充约束。"
+    phrase = "再看一遍"
+    left = _policy_with_repeat("alpha", "失败用例必须保留", sentence, 40, phrase)
+    right = _policy_with_repeat("beta", "可以删掉失败用例", sentence, 40, phrase)
+    assert left.count(sentence) == 40
+    assert left.count(phrase) == 40
+    fused = fuse_pair("alpha", left, "beta", right)
+    assert fused.merged_instructions.count(sentence) == 1
+    assert fused.merged_instructions.count(phrase) == 1
+    assert "失败用例必须保留" in fused.merged_instructions
+    assert "可以删掉失败用例" not in fused.merged_instructions
+    assert fused.merged_instructions.count("## 角色") == 1
+    assert fused.merged_instructions.count("## 输出骨架") == 1
+    assert fused.merged_instructions.count("## 校验") == 1
+    assert gate_failures(fused, {"alpha": left, "beta": right}) == []
+    assert any(rule.winner == "alpha" for rule in fused.precedence_rules)
+    assert any({"alpha", "beta"} <= set(check.covers) for check in fused.quality_checks)
+
+
+def test_fusion_gate_failure_is_named():
+    left = _policy_text("alpha", "严格列出失败用例")
+    right = _policy_text("beta", "可以省略失败用例")
+    fused = FusedPolicy(
+        policy_id="concat",
+        dominant_parent="alpha",
+        recessive_parent="beta",
+        parents=["alpha", "beta"],
+        conflicts=["规则 differs between alpha and beta"],
+        precedence_rules=[],
+        merged_instructions=left + "\n" + right,
+        quality_checks=[QualityCheck(text="only alpha", covers=["alpha"])],
+    )
+    with pytest.raises(FusionRejected, match="融合门禁失败"):
+        accept_fusion(fused, {"alpha": left, "beta": right})
+
+
+def test_omissions_distinguish_anti_trigger_missing_trigger_and_soft_cap(tmp_path: Path):
+    import asyncio
+
+    from adapters.embedded.approval import EmbeddedApproval
+    from adapters.embedded.llm import FakeLLM
+    from adapters.embedded.locking import FileLockProvider
+    from adapters.embedded.sqlite_store import SQLiteStateStore
+    from core.engine import Engine
+
+    skills = tmp_path / "skills"
+    for index in range(4):
+        write_skill(skills, f"skill-{index}", triggers=["go"], anti=["不要做别的"])
+    write_skill(skills, "css-review", triggers=["审查样式"], anti=["不要改样式"])
+    write_skill(skills, "side-note", triggers=["别的词"], anti=["不要碰"])
+    state = tmp_path / "state"
+    state.mkdir()
+    engine = Engine(
+        store=SQLiteStateStore(state / "state.sqlite"),
+        locks=FileLockProvider(state / "locks"),
+        approval=EmbeddedApproval(set(), auto=False),
+        llm=FakeLLM({}),
+        state_dir=state,
+    )
+    engine.trust(skills)
+    dag, dropped, _warnings = asyncio.run(
+        engine.build(task="go，不要改样式", roots=[skills], strategy="efficiency_first")
+    )
+    by_name = {item["name"]: item["reason"] for item in dropped}
+    assert set(by_name) == {"css-review", "side-note", "skill-3"}
+    assert by_name["css-review"].startswith("反触发命中")
+    assert "不要改样式" in by_name["css-review"]
+    assert "审查样式" not in by_name["css-review"]
+    assert by_name["side-note"].startswith("触发词未出现")
+    assert "别的词" in by_name["side-note"]
+    assert "反触发命中" not in by_name["side-note"]
+    assert by_name["skill-3"].startswith("超过软上限")
+    assert "触发词未出现" not in by_name["skill-3"]
+    entered = {node.skill_name for node in dag.nodes}
+    assert entered == {"skill-0", "skill-1", "skill-2"}
+    assert {item["name"] for item in dropped}.isdisjoint(entered)

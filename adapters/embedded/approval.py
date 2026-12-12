@@ -26,7 +26,13 @@ class EmbeddedApproval:
             return True
         if self.auto or node_id in self.approved:
             return True
-        if self.prompt is not None and self.prompt(node_id, summary):
+        if self.prompt is None:
+            return False
+        try:
+            allowed = self.prompt(node_id, summary)
+        except (EOFError, OSError, UnicodeError, ValueError):
+            return False
+        if allowed:
             self.approved.add(node_id)
             return True
         return False

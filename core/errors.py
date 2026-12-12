@@ -27,7 +27,7 @@ class RetrievalRejected(SkillOrchestrationError):
 class FusionRejected(SkillOrchestrationError):
     def __init__(self, failures: list[str]):
         self.failures = failures
-        super().__init__("fusion rejected: " + "; ".join(failures))
+        super().__init__("融合门禁失败: " + "; ".join(failures))
 
 
 class PlanRejected(SkillOrchestrationError):

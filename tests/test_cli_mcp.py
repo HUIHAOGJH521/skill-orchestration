@@ -22,6 +22,7 @@ def _cli(state: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        stdin=subprocess.DEVNULL,
         check=False,
     )
 
@@ -261,3 +262,120 @@ def test_mcp_run_without_approval_refuses_the_write(tmp_path: Path):
         "api-security-audit",
         "concise-output",
     }
+
+
+def test_build_explains_css_review_and_collapses_repeated_policy_text(tmp_path: Path):
+    skills = tmp_path / "skills"
+    _library(skills)
+    state = tmp_path / "state"
+    assert _cli(state, ["trust", str(skills)]).returncode == 0
+    built = _cli(
+        state,
+        ["build", "--skills", str(skills), "--task", TASK, "--strategy", "simplicity_first", "--budget", "8000", "--json"],
+    )
+    assert built.returncode == 0, built.stderr
+    payload = json.loads(built.stdout)
+    dropped = {item["name"]: item["reason"] for item in payload["dropped"]}
+    assert set(dropped) == {"css-review"}
+    assert dropped["css-review"].startswith("反触发命中")
+    assert "不要改样式" in dropped["css-review"]
+    assert "审查样式" not in dropped["css-review"]
+    plan = payload["plan"]
+    in_dag = {node["skill_name"] for node in plan["nodes"]}
+    in_fusion: set[str] = set()
+    for policy in plan["policies"].values():
+        in_fusion.update(policy["parents"])
+    assert "css-review" not in in_dag
+    assert "css-review" not in in_fusion
+    assert in_dag == {"implement-auth", "write-api-tests"}
+    assert in_fusion == {"api-security-audit", "concise-output"}
+    policy = next(iter(plan["policies"].values()))
+    assert policy["merged_instructions"].count("补充约束。") == 1
+    assert "失败用例必须保留" in policy["merged_instructions"]
+    assert "可以删掉失败用例" not in policy["merged_instructions"]
+    assert "检查 concise-output 的完成标准。" in policy["merged_instructions"]
+    assert any(rule["winner"] == "api-security-audit" for rule in policy["precedence_rules"])
+    assert any({"api-security-audit", "concise-output"} <= set(check["covers"]) for check in policy["quality_checks"])
+
+    import asyncio
+
+    mcp_plan = asyncio.run(
+        skill_plan(
+            task=TASK,
+            skills_dir=str(skills),
+            state_dir=str(state),
+            strategy="simplicity_first",
+            max_bytes=8000,
+        )
+    )
+    assert mcp_plan["dropped"] == payload["dropped"]
+
+
+def test_cli_refuses_unapproved_write_without_a_terminal(tmp_path: Path):
+    skills = tmp_path / "skills"
+    _library(skills)
+    state = tmp_path / "state"
+    assert _cli(state, ["trust", str(skills)]).returncode == 0
+    ran = _cli(
+        state,
+        ["run", "--skills", str(skills), "--task", TASK, "--strategy", "simplicity_first", "--budget", "8000", "--json"],
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert "Traceback" not in ran.stderr
+    assert "Traceback" not in ran.stdout
+    assert "Approve write node" not in ran.stderr
+    assert "Approve write node" not in ran.stdout
+    payload = json.loads(ran.stdout)
+    assert "plan" in payload and "receipts" in payload
+    by_id = {item["node_id"]: item for item in payload["receipts"]}
+    assert by_id["implement-auth"]["status"] == "failed"
+    assert by_id["implement-auth"]["error"] == "approval required"
+    assert by_id["write-api-tests"]["status"] == "skipped"
+    assert by_id["implement-auth"]["output"] is None
+
+
+def test_closed_stdin_denies_a_write_and_a_real_answer_still_approves(tmp_path: Path, monkeypatch):
+    from adapters.embedded.runtime import make_engine
+
+    class Stdin:
+        def __init__(self, tty: bool, line: str = "", error: Exception | None = None):
+            self._tty = tty
+            self._line = line
+            self._error = error
+            self.reads = 0
+
+        def isatty(self) -> bool:
+            return self._tty
+
+        def readline(self) -> str:
+            self.reads += 1
+            if self._error is not None:
+                raise self._error
+            return self._line
+
+    closed = Stdin(True, error=EOFError())
+    monkeypatch.setattr(sys, "stdin", closed)
+    engine = make_engine(tmp_path / "eof", interactive=True)
+    assert engine.approval.approve("implement-auth", read_only=False, summary="write") is False
+    assert closed.reads == 1
+
+    broken = Stdin(True, error=OSError("stdin closed"))
+    monkeypatch.setattr(sys, "stdin", broken)
+    engine = make_engine(tmp_path / "os", interactive=True)
+    assert engine.approval.approve("implement-auth", read_only=False, summary="write") is False
+
+    silent = Stdin(False)
+    monkeypatch.setattr(sys, "stdin", silent)
+    engine = make_engine(tmp_path / "notty", interactive=True)
+    assert engine.approval.approve("implement-auth", read_only=False, summary="write") is False
+    assert silent.reads == 0
+
+    yes = Stdin(True, line="y\n")
+    monkeypatch.setattr(sys, "stdin", yes)
+    engine = make_engine(tmp_path / "yes", interactive=True)
+    assert engine.approval.approve("implement-auth", read_only=False, summary="write") is True
+
+    engine = make_engine(tmp_path / "auto", auto_approve=True, interactive=True)
+    assert engine.approval.approve("implement-auth", read_only=False, summary="write") is True
+    approved = make_engine(tmp_path / "named", approved=["implement-auth"], interactive=False)
+    assert approved.approval.approve("implement-auth", read_only=False, summary="write") is True

@@ -96,7 +96,7 @@ def prune_selections(
             dropped.append(f"{selection.skill_name}: missing the loss if it is dropped")
             continue
         if any(trigger and trigger in task for trigger in meta.anti_triggers):
-            dropped.append(f"{selection.skill_name}: anti_trigger matched")
+            dropped.append(f"{selection.skill_name}: 反触发命中")
             continue
         prepared.append(selection)
 
@@ -114,18 +114,82 @@ def prune_selections(
         qualified = [item for item in overflow if (item.irreplaceable_evidence or "").strip()]
         if len(within) + len(qualified) > hard:
             raise RetrievalRejected(
-                f"hard cap exceeded for {kind}: {len(within) + len(qualified)} > {hard}; refusing instead of building a sub-dag"
+                "超过硬上限 hard cap exceeded for "
+                f"{kind}: {len(within) + len(qualified)} > {hard}; refusing instead of building a sub-dag"
             )
         qualified_ids = {id(item) for item in qualified}
         for item in overflow:
             if id(item) not in qualified_ids:
                 dropped.append(
-                    f"{item.skill_name}: over the soft cap of {soft} {kind} skills without irreplaceable evidence"
+                    f"{item.skill_name}: 超过软上限，{kind} 技能多于 {soft} 个且没有不可替代证据"
                 )
         kept_ids.update(id(item) for item in within)
         kept_ids.update(id(item) for item in qualified)
     kept = [item for item in prepared if id(item) in kept_ids]
     return kept, dropped
+
+
+def indexed_omissions(
+    task: str,
+    metas: dict[str, SkillMeta],
+    *,
+    entered: set[str],
+    prune_dropped: list[str],
+    strategy_removed: list[str],
+) -> list[dict[str, str]]:
+    """One {name, reason} for every indexed skill that is not in the DAG or the fusion."""
+    prune_by_name: dict[str, str] = {}
+    for item in prune_dropped:
+        name, sep, reason = item.partition(": ")
+        prune_by_name[name if sep else item] = reason if sep else item
+    removed = set(strategy_removed)
+    records: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for meta in metas.values():
+        if meta.name in entered:
+            continue
+        seen.add(meta.name)
+        records.append(
+            {
+                "name": meta.name,
+                "reason": _omission_reason(task, meta, prune_by_name.get(meta.name), meta.name in removed),
+            }
+        )
+    for name, reason in prune_by_name.items():
+        if name in seen or name in entered:
+            continue
+        records.append({"name": name, "reason": reason})
+    records.sort(key=lambda item: item["name"])
+    return records
+
+
+def _omission_reason(task: str, meta: SkillMeta, prune_reason: str | None, strategy_removed: bool) -> str:
+    if prune_reason:
+        if prune_reason.startswith("超过软上限") or "soft cap" in prune_reason:
+            return prune_reason if prune_reason.startswith("超过软上限") else f"超过软上限：{prune_reason}"
+        if prune_reason.startswith("超过硬上限") or "hard cap" in prune_reason:
+            return prune_reason if "超过硬上限" in prune_reason else f"超过硬上限：{prune_reason}"
+        if "融合门禁失败" in prune_reason:
+            return prune_reason
+        if prune_reason.startswith("反触发命中") or "anti_trigger" in prune_reason:
+            return _anti_reason(task, meta)
+        return prune_reason
+    anti = _anti_reason(task, meta)
+    if anti is not None:
+        return anti
+    if not any(trigger and trigger in task for trigger in meta.triggers):
+        shown = "、".join(f"「{trigger}」" for trigger in meta.triggers if trigger)
+        return f"触发词未出现：{shown or '（无触发词）'}不在任务里"
+    if strategy_removed:
+        return "未进入 DAG：simplicity_first 只保留必要步骤"
+    return "路由未选中该技能"
+
+
+def _anti_reason(task: str, meta: SkillMeta) -> str | None:
+    hit = next((trigger for trigger in meta.anti_triggers if trigger and trigger in task), None)
+    if hit is None:
+        return None
+    return f"反触发命中：任务包含「{hit}」"
 
 
 def _clip(text: str, room: int) -> tuple[str, bool]:
