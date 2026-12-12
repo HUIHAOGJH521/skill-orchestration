@@ -1,6 +1,6 @@
-"""Locked F01–F20 draft. The lead can still renumber cases; this round uses the locked wording.
+"""Locked F01–F20 cases. Run ``py -3.13 tests/eval/f01_f20.py``.
 
-Do not hand-edit the printed results. Run ``py -3.13 tests/eval/f01_f20.py``.
+Do not hand-edit the printed results.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from core.retriever import KeywordRouter, SkillSelection, anti_trigger_hit, prun
 from core.schema import ExecutionMode, SkillL1View, SkillType, TrustStatus, split_frontmatter
 from tests.factory import write_skill
 
-DRAFT = "待负责人按编号改口的草稿。本轮按已锁定的 F01–F20 口径，不是最终签收。"
+STATUS = "F01–F20 按锁定口径执行。"
 
 F01 = "解释一下什么是幂等性"
 F02 = "排查支付接口 500 报错，同时看下最新代码改动和表结构"
@@ -1000,8 +1000,8 @@ async def run_suite(root: Path) -> dict:
         gc.collect()
     failed = [item for item in results if not item["ok"]]
     return {
-        "draft": True,
-        "status": DRAFT,
+        "draft": False,
+        "status": STATUS,
         "passed": len(results) - len(failed),
         "failed": len(failed),
         "cases": results,
@@ -1010,9 +1010,9 @@ async def run_suite(root: Path) -> dict:
 
 def write_report(path: Path, report: dict) -> None:
     lines = [
-        "# F01–F20 草稿结果",
+        "# F01–F20 结果",
         "",
-        DRAFT,
+        STATUS,
         "",
         "数字和每条实际结果来自 `py -3.13 tests/eval/f01_f20.py`，不要手改。",
         "",
@@ -1036,7 +1036,7 @@ def main() -> int:
             pass
     with tempfile.TemporaryDirectory(prefix="f01-f20-") as temporary:
         report = asyncio.run(run_suite(Path(temporary)))
-    write_report(Path(__file__).with_name("DRAFT_SCORE.md"), report)
+    write_report(Path(__file__).with_name("RESULT.md"), report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["failed"] == 0 else 1
 
