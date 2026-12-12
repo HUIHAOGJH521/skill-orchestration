@@ -1,4 +1,4 @@
-"""sk-orch: index, doctor, trust, build, run, receipt. There is no resume."""
+"""sk-orch: index, doctor, trust, build, run, receipt, resume."""
 
 from __future__ import annotations
 
@@ -37,6 +37,11 @@ def _parser() -> argparse.ArgumentParser:
     doctor_p = sub.add_parser("doctor", help="Reject incomplete or cyclic skills")
     doctor_p.add_argument("paths", nargs="+")
     doctor_p.add_argument("--json", action="store_true")
+    doctor_p.add_argument(
+        "--deep",
+        action="store_true",
+        help="Run the same strict checks as doctor",
+    )
 
     trust_p = sub.add_parser("trust", help="Trust a skill directory")
     trust_p.add_argument("path")
@@ -71,6 +76,13 @@ def _parser() -> argparse.ArgumentParser:
     receipt_p = sub.add_parser("receipt", help="Show stored receipts")
     receipt_p.add_argument("--task-id")
     receipt_p.add_argument("--json", action="store_true")
+
+    resume_p = sub.add_parser("resume", help="Reuse unchanged receipts and rerun the rest")
+    resume_p.add_argument("--task-id", required=True)
+    resume_p.add_argument("--auto-approve", action="store_true", help="Skip write confirmation")
+    resume_p.add_argument("--approve", default="", help="Comma-separated write node ids to approve")
+    resume_p.add_argument("--llm-fixture")
+    resume_p.add_argument("--json", action="store_true")
     return parser
 
 
@@ -131,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(_catalog(report))
             return 0
         if args.command == "doctor":
+            # --deep is the documented name for this same strict check.
+            _ = args.deep
             engine = make_engine(state_dir)
             errors, warnings, metas = engine.doctor([Path(path) for path in args.paths])
             if args.json:
@@ -202,6 +216,25 @@ def main(argv: list[str] | None = None) -> int:
             rows = engine.receipts(args.task_id)
             if args.json or True:
                 _emit(rows, True)
+            return 0
+        if args.command == "resume":
+            approved = [item for item in args.approve.split(",") if item]
+            engine = make_engine(
+                state_dir,
+                approved=approved,
+                auto_approve=args.auto_approve,
+                llm_fixture=Path(args.llm_fixture) if args.llm_fixture else None,
+                interactive=not args.auto_approve and not approved,
+            )
+            result = _run(engine.resume(args.task_id))
+            if args.json:
+                _emit(result, True)
+            else:
+                print("reused: " + ", ".join(result["reused"]))
+                print("rerun: " + ", ".join(result["rerun"]))
+                for receipt in result["receipts"]:
+                    mark = " reused" if receipt.get("reused") else ""
+                    print(f"{receipt['node_id']}: {receipt['status']}{mark}")
             return 0
     except (DoctorError, ExecutionRejected, FusionRejected, PlanRejected, RetrievalRejected) as exc:
         return _fail(exc)

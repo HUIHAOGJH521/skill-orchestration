@@ -1,8 +1,9 @@
 """MCP tool handlers for the embedded kernel.
 
-Phase 1 exposes skill_index, skill_plan, and skill_run. There is no
-skill_resume. These functions are the tools; a host can register them with an
-MCP SDK without changing planning or execution.
+Phase 1 exposes skill_index, skill_plan, skill_run, and skill_resume.
+skill_resume continues a stored task from its receipts. These functions are
+the tools; a host can register them with an MCP SDK without changing planning
+or execution.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from pathlib import Path
 from adapters.embedded.runtime import load_router, make_engine
 from core.indexer import IndexReport
 
-TOOL_NAMES = ("skill_index", "skill_plan", "skill_run")
+TOOL_NAMES = ("skill_index", "skill_plan", "skill_run", "skill_resume")
 
 
 def _report_payload(report: IndexReport) -> dict:
@@ -92,3 +93,20 @@ async def skill_run(
         "warnings": warnings,
         "receipts": receipts,
     }
+
+
+async def skill_resume(
+    task_id: str,
+    state_dir: str,
+    approved_write_nodes: list[str] | None = None,
+    llm_fixture: str | None = None,
+) -> dict:
+    """Reuse and rerun the same nodes as the CLI resume command for this task."""
+    engine = make_engine(
+        Path(state_dir),
+        approved=list(approved_write_nodes or []),
+        auto_approve=False,
+        llm_fixture=Path(llm_fixture) if llm_fixture else None,
+        interactive=False,
+    )
+    return await engine.resume(task_id)

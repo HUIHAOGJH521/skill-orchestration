@@ -6,7 +6,7 @@ description: >-
   spans multiple skills, when the user asks to fuse, combine, orchestrate, or
   parallelize skills (融合 skill、编排 skill、多个 skill 一起用、渐进扫描), or
   when loading all skills would bloat context.
-version: 1.1.0
+version: 1.2.0
 type: action
 category: orchestration/meta
 execution_mode: llm_only
@@ -36,7 +36,7 @@ io_schema:
 
 先看目录，再读正文。写操作由内核执行，不把节点交回宿主自由发挥。不要把技能库整库塞进上下文。
 
-Phase 1 是嵌入式内核：本地 CLI 和 MCP 工具共用同一套计划与执行。没有常驻服务，没有断点续跑。
+Phase 1 是嵌入式内核：本地 CLI 和 MCP 工具共用同一套计划与执行。没有常驻服务。`resume` 按凭证里的 skill SHA-256 续跑。
 
 ## 何时不用
 
@@ -53,6 +53,7 @@ Phase 1 是嵌入式内核：本地 CLI 和 MCP 工具共用同一套计划与�
 - [ ] 4. 批准写节点
 - [ ] 5. 内核执行
 - [ ] 6. 回执
+- [ ] 7. 断点续跑（可选）
 ```
 
 `<skill-dir>` 是本文件所在目录。技能库根是「里面放着多个 skill 目录」的那一层。不要把用户主目录传进去。
@@ -72,9 +73,10 @@ python -m adapters.embedded.cli --state-dir .sk-orch index <skills-root>
 
 ```bash
 python -m adapters.embedded.cli doctor <skills-root>
+python -m adapters.embedded.cli doctor --deep <skills-root>
 ```
 
-有 error 的技能库不能执行。doctor 拦截缺字段、互斥却互相依赖、`depends_on` 成环，以及 `*:default` / `*:global` / `*:all` 这类泛化锁键。字段规则以 [contract.md](references/contract.md) 为准，实现在 `core/schema.py`。
+有 error 的技能库不能执行。`doctor --deep` 和 `doctor` 做同一套严格检查。doctor 拦截缺字段、互斥却互相依赖、`depends_on` 成环，以及 `*:default` / `*:global` / `*:all` 这类泛化锁键。字段规则以 [contract.md](references/contract.md) 为准，实现在 `core/schema.py`。
 
 ### 3. 计划
 
@@ -110,7 +112,15 @@ python -m adapters.embedded.cli run --skills <skills-root> --task "<task>" --app
 python -m adapters.embedded.cli receipt --task-id <dag_id>
 ```
 
-非关键失败记 `degraded`，下游可以继续用已经成功的结果。关键失败时，依赖它的节点记 `skipped`，不要编造输出。幂等节点失败最多再试一次。没有 `resume`。
+非关键失败记 `degraded`，下游可以继续用已经成功的结果。关键失败时，依赖它的节点记 `skipped`，不要编造输出。幂等节点失败最多再试一次。
+
+### 7. 断点续跑
+
+```bash
+python -m adapters.embedded.cli resume --state-dir .sk-orch --task-id <dag_id>
+```
+
+MCP 用 `skill_resume`。两边对同一个 task_id 给出同一组复用节点和重跑节点。没有历史凭证就拒绝，不会假装跑完。节点上次成功、skill 文件 SHA-256 未变、且没有上游要重跑时，复用旧凭证并不再执行。上游变了，自身 SHA 没变也要重跑。
 
 ## 例子
 

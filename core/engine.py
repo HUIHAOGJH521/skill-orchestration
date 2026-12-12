@@ -11,6 +11,7 @@ from core.fuser import fuse_policies
 from core.indexer import IndexReport, index_skills
 from core.planner import ExecutionDAG, Strategy, plan_dag
 from core.ports import ApprovalGate, LLMClient, LockProvider, StateStore
+from core.resume import classify_resume, current_skill_sha
 from core.retriever import KeywordRouter, expand_skills, indexed_omissions, prune_selections
 from core.schema import SkillL1View, SkillMeta, SkillType
 
@@ -148,6 +149,53 @@ class Engine:
             store=self.store,
             artifacts=self.state_dir / "artifacts",
         )
+
+    async def resume(self, task_id: str) -> dict:
+        """Reuse receipts whose skill SHA-256 and upstream nodes are unchanged.
+
+        A task with no stored receipts is refused. Resume does not invent a
+        completed run.
+        """
+        payload = self.store.get_plan(task_id)
+        if not payload:
+            raise ExecutionRejected(f"no plan for task {task_id}; resume refused")
+        history = self.store.list_receipts(task_id)
+        if not history:
+            raise ExecutionRejected(f"no receipts for task {task_id}; resume refused")
+        dag = ExecutionDAG.model_validate(payload)
+        if any(node.trust_status.value != "trusted" for node in dag.nodes):
+            raise ExecutionRejected("untrusted directory cannot be executed")
+        latest: dict[str, dict] = {}
+        for item in history:
+            node_id = item.get("node_id")
+            if node_id:
+                latest[str(node_id)] = item
+        current = {node.node_id: current_skill_sha(node.skill_path) for node in dag.nodes}
+        reused, rerun = classify_resume(dag, latest, current)
+        rerun_set = set(rerun)
+        refreshed = []
+        for node in dag.nodes:
+            sha = current[node.node_id]
+            if node.node_id in rerun_set and sha:
+                refreshed.append(node.model_copy(update={"content_sha256": sha}))
+            else:
+                refreshed.append(node)
+        dag = dag.model_copy(update={"nodes": refreshed})
+        receipts = await execute_dag(
+            dag,
+            approval=self.approval,
+            locks=self.locks,
+            llm=self.llm,
+            store=self.store,
+            artifacts=self.state_dir / "artifacts",
+            reused_receipts={node_id: latest[node_id] for node_id in reused},
+        )
+        return {"task_id": task_id, "reused": reused, "rerun": rerun, "receipts": receipts}
+
+    def close(self) -> None:
+        closer = getattr(self.store, "close", None)
+        if closer is not None:
+            closer()
 
     def receipts(self, task_id: str | None = None) -> list[dict]:
         return self.store.list_receipts(task_id)

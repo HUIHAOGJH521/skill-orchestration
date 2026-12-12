@@ -20,7 +20,7 @@ Kahn 算法发现环就拒绝计划。`input_bindings` 必须指向已选上游�
 4. 执行。`llm_only` 走可替换 LLM 端口，单次结构化输出，不跑脚本。`script_only` 在受限子进程跑 `entrypoint`，stdin/stdout 为 JSON，工作目录限在该 skill 内，环境变量只留白名单。`hybrid` 最多 `max_turns` 轮，且只能跑声明的入口脚本。
 5. 校验输出包含 `io_schema.outputs`。
 6. 单节点输出超过 4KB 时全文落盘并记录 SHA-256，下游只拿摘要和路径。
-7. 写凭证。`sk-orch receipt` 查看。不支持断点续跑。
+7. 写凭证。`sk-orch receipt` 查看。`sk-orch resume --task-id <dag_id>` 与 MCP `skill_resume` 按凭证续跑：没有历史凭证就拒绝。skill 文件 SHA-256 未变且上游也不必重跑的节点复用旧凭证，不再执行。上游要重跑时，自身 SHA 没变的下游也重跑。
 
 ## 失败
 

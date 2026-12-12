@@ -261,8 +261,14 @@ async def execute_dag(
     llm: LLMClient,
     store: StateStore,
     artifacts: Path,
+    reused_receipts: dict[str, dict] | None = None,
 ) -> list[dict]:
-    """Bind, approve, lock, execute, validate, spill, then write the receipt."""
+    """Bind, approve, lock, execute, validate, spill, then write the receipt.
+
+    reused_receipts are prior successes whose skill file and upstream nodes
+    did not change. Those nodes are not executed again.
+    """
+    reused_receipts = reused_receipts or {}
     receipts: dict[str, dict] = {}
     nodes = {node.node_id: node for node in dag.nodes}
 
@@ -281,6 +287,13 @@ async def execute_dag(
                 receipts[node.node_id] = receipt
                 store.add_receipt(dag.dag_id, node.node_id, receipt)
                 return
+        prior = reused_receipts.get(node.node_id)
+        if prior is not None:
+            receipt = dict(prior)
+            receipt["reused"] = True
+            receipts[node.node_id] = receipt
+            store.add_receipt(dag.dag_id, node.node_id, receipt)
+            return
         try:
             bound = _bind(node, receipts, dag.task)
         except ExecutionRejected as exc:

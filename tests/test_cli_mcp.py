@@ -194,8 +194,7 @@ def test_cli_build_and_mcp_plan_and_run_match(tmp_path: Path):
     assert cli_plan["pending_write_nodes"] == ["implement-auth"]
     assert "css-review" not in {node["skill_name"] for node in cli_plan["nodes"]}
     assert cli_plan["batches"] == [["implement-auth"], ["write-api-tests"]]
-    assert set(TOOL_NAMES) == {"skill_index", "skill_plan", "skill_run"}
-    assert "skill_resume" not in TOOL_NAMES
+    assert set(TOOL_NAMES) == {"skill_index", "skill_plan", "skill_run", "skill_resume"}
 
     ran = _cli(
         state,

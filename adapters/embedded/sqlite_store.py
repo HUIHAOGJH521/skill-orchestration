@@ -117,3 +117,7 @@ class SQLiteStateStore:
                     (task_id,),
                 ).fetchall()
         return [json.loads(row[0]) for row in rows]
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
