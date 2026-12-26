@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from core.doctor import diagnose, doctor_files
+from core.doctor import DoctorReport, diagnose, doctor_paths
 from core.errors import DoctorError, ExecutionRejected, FusionRejected, PlanRejected
 from core.executor import execute_dag
 from core.fuser import fuse_policies
@@ -76,8 +76,8 @@ class Engine:
     def index(self, roots: list[Path], *, refresh: bool = False) -> IndexReport:
         return index_skills(roots, store=self.store, refresh=refresh)
 
-    def doctor(self, roots: list[Path]):
-        return doctor_files(roots)
+    def doctor(self, roots: list[Path], *, strict: bool = False) -> DoctorReport:
+        return doctor_paths(roots, strict=strict)
 
     async def build(
         self,

@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from core.errors import SkillParseError
 from core.ports import StateStore
-from core.schema import SkillMeta, TrustStatus, load_skill_bytes
+from core.schema import PARSER_VERSION, CatalogEntry, SkillMeta, TrustStatus, load_skill_entry
 
 SKIP_DIRS = {
     ".git",
@@ -37,6 +37,7 @@ MAX_SKILLS = 500
 @dataclass
 class IndexReport:
     skills: list[SkillMeta] = field(default_factory=list)
+    catalog_only: list[CatalogEntry] = field(default_factory=list)
     parsed: int = 0
     reused: int = 0
     skipped_untrusted: list[str] = field(default_factory=list)
@@ -121,8 +122,9 @@ def index_skills(
             continue
         resolved = str(path.resolve())
         digest = hashlib.sha256(raw).hexdigest()
+        cache_key = f"{digest}:parser-{PARSER_VERSION}"
         cached = None if refresh else store.get_cached(resolved)
-        if cached and cached[0] == digest:
+        if cached and cached[0] == cache_key:
             try:
                 meta = SkillMeta.model_validate(cached[1])
                 meta = meta.model_copy(update={"trust_status": TrustStatus.trusted, "path": resolved})
@@ -132,13 +134,19 @@ def index_skills(
             except ValidationError:
                 cached = None
         try:
-            meta, _body = load_skill_bytes(raw, path=path, trust_status=TrustStatus.trusted)
+            entry, _body = load_skill_entry(raw, path=path, trust_status=TrustStatus.trusted)
         except SkillParseError as exc:
             report.invalid.extend(f"{exc.path}: {item}" for item in exc.errors)
             store.drop_cached(resolved)
             continue
-        store.put_cached(resolved, meta.content_sha256, meta.model_dump(mode="json"))
+        if isinstance(entry, CatalogEntry):
+            store.drop_cached(resolved)
+            report.catalog_only.append(entry)
+            continue
+        meta = entry
+        store.put_cached(resolved, cache_key, meta.model_dump(mode="json"))
         report.skills.append(meta)
         report.parsed += 1
     report.skills.sort(key=lambda item: item.name)
+    report.catalog_only.sort(key=lambda item: item.name)
     return report

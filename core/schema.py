@@ -11,6 +11,7 @@ import hashlib
 import re
 from enum import Enum
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -19,6 +20,7 @@ from core.errors import SkillParseError
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 GENERALIZED_LOCK_RE = re.compile(r"(^|:)(default|global|all)$")
 FOLD_MARKERS = {">", ">-", ">+", "|", "|-", "|+"}
+PARSER_VERSION = "2"
 REQUIRED_KEYS = (
     "name",
     "version",
@@ -38,6 +40,8 @@ REQUIRED_KEYS = (
     "depends_on",
     "io_schema",
 )
+KERNEL_KEYS = frozenset(REQUIRED_KEYS) - {"name", "version"} | {"global_lock_reason"}
+DESCRIPTION_WARN = 1024
 
 
 class SkillType(str, Enum):
@@ -160,6 +164,18 @@ class SkillL1View(BaseModel):
         )
 
 
+class CatalogEntry(BaseModel):
+    """A host skill with only name and description. Listed, never executed."""
+
+    contract: Literal["catalog"] = "catalog"
+    name: str
+    description: str
+    path: str
+    content_sha256: str
+    byte_size: int
+    trust_status: TrustStatus
+
+
 def contract_problems(front: SkillFrontmatter) -> list[str]:
     problems: list[str] = []
     if not NAME_RE.fullmatch(front.name) or len(front.name) > 64:
@@ -197,9 +213,44 @@ def _unquote(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
         inner = value[1:-1]
         if value[0] == '"':
-            inner = inner.replace('\\"', '"').replace("\\n", "\n")
+            escapes = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "/": "/"}
+            inner = re.sub(r"\\(.)", lambda match: escapes.get(match.group(1), match.group(0)), inner)
+        else:
+            inner = inner.replace("''", "'")
         return inner
     return value
+
+
+def _strip_comment(text: str) -> str:
+    """Drop a trailing YAML comment. A '#' inside quotes or glued to a word stays."""
+    quote: str | None = None
+    token_start = True
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                if quote == "'" and text[index + 1 : index + 2] == "'":
+                    index += 2
+                    continue
+                quote = None
+            index += 1
+            continue
+        if char in {"'", '"'} and token_start:
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1] in {" ", "\t"}):
+            return text[:index].rstrip()
+        elif char not in {" ", "\t"}:
+            token_start = char in {"[", ","}
+        index += 1
+    return text.rstrip()
+
+
+def _is_list_item(stripped: str) -> bool:
+    return stripped == "-" or stripped.startswith("- ")
 
 
 def _coerce(value: str):
@@ -220,21 +271,36 @@ def _split_flow_list(inner: str) -> list[str]:
     parts: list[str] = []
     buf: list[str] = []
     quote: str | None = None
-    for char in inner:
+    index = 0
+    while index < len(inner):
+        char = inner[index]
         if quote:
             buf.append(char)
-            if char == quote:
+            if quote == '"' and char == "\\":
+                if index + 1 < len(inner):
+                    buf.append(inner[index + 1])
+                    index += 2
+                    continue
+            elif char == quote:
+                if quote == "'" and inner[index + 1 : index + 2] == "'":
+                    buf.append("'")
+                    index += 2
+                    continue
                 quote = None
+            index += 1
             continue
-        if char in {"'", '"'}:
+        if char in {"'", '"'} and not "".join(buf).strip():
             quote = char
             buf.append(char)
+            index += 1
             continue
         if char == ",":
             parts.append("".join(buf).strip())
             buf = []
+            index += 1
             continue
         buf.append(char)
+        index += 1
     tail = "".join(buf).strip()
     if tail:
         parts.append(tail)
@@ -274,14 +340,16 @@ def parse_yaml_subset(block: str) -> dict:
                     continue
                 break
             if indent_of(line) > parent_indent:
-                chunks.append(line.strip())
+                chunks.append(line)
                 index += 1
                 continue
             break
         if marker.startswith(">"):
-            text = re.sub(r"\s+", " ", " ".join(part for part in chunks if part != "")).strip()
+            text = re.sub(r"\s+", " ", " ".join(part.strip() for part in chunks if part.strip())).strip()
         else:
-            text = "\n".join(chunks).strip()
+            widths = [indent_of(part) for part in chunks if part.strip()]
+            width = min(widths) if widths else 0
+            text = "\n".join(part[width:].rstrip() if part.strip() else "" for part in chunks).strip("\n")
         if marker.endswith("-"):
             text = text.rstrip()
         return text, index
@@ -299,9 +367,11 @@ def parse_yaml_subset(block: str) -> dict:
                 index += 1
                 continue
             stripped = line.strip()
-            if not stripped.startswith("- "):
+            if not _is_list_item(stripped):
                 break
-            items.append(_coerce(stripped[2:].strip()))
+            value = _strip_comment(stripped[1:].strip())
+            if value:
+                items.append(_coerce(value))
             index += 1
         return items, index
 
@@ -321,7 +391,7 @@ def parse_yaml_subset(block: str) -> dict:
             match = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line.strip())
             if not match:
                 break
-            key, rest = match.group(1), match.group(2).strip()
+            key, rest = match.group(1), _strip_comment(match.group(2).strip())
             if rest in FOLD_MARKERS:
                 text, index = parse_fold(index + 1, indent, rest)
                 data[key] = text
@@ -338,7 +408,7 @@ def parse_yaml_subset(block: str) -> dict:
                     continue
                 nxt_indent = indent_of(lines[nxt])
                 nxt_strip = lines[nxt].strip()
-                if nxt_indent > indent and nxt_strip.startswith("- "):
+                if nxt_indent >= indent and _is_list_item(nxt_strip):
                     items, index = parse_list(nxt, nxt_indent)
                     data[key] = items
                     continue
@@ -349,8 +419,23 @@ def parse_yaml_subset(block: str) -> dict:
                 data[key] = ""
                 index += 1
                 continue
-            data[key] = _coerce(rest)
             index += 1
+            if rest[0] not in {"'", '"'}:
+                parts = [rest]
+                while index < len(lines):
+                    current_line = lines[index]
+                    if not current_line.strip():
+                        nxt = next_content(index + 1)
+                        if nxt is not None and indent_of(lines[nxt]) > indent:
+                            index += 1
+                            continue
+                        break
+                    if indent_of(current_line) <= indent or current_line.lstrip().startswith("#"):
+                        break
+                    parts.append(_strip_comment(current_line.strip()))
+                    index += 1
+                rest = " ".join(part for part in parts if part)
+            data[key] = _coerce(rest)
         return data, index
 
     parsed, _ = parse_map(0, 0)
@@ -409,15 +494,58 @@ def meta_from_frontmatter(
     return SkillMeta.model_validate(payload)
 
 
+def decode_skill_bytes(raw: bytes) -> str:
+    """Decode UTF-8 (BOM optional) or UTF-16 with a BOM. Anything else is a ValueError."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding, label = "utf-16", "UTF-16"
+    else:
+        encoding, label = "utf-8-sig", "UTF-8"
+    try:
+        return raw.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"not valid {label} at byte {exc.start}; save SKILL.md as UTF-8"
+        ) from None
+
+
+def read_skill_text(path: Path) -> str:
+    return decode_skill_bytes(path.read_bytes())
+
+
 def load_skill_bytes(
     raw: bytes,
     *,
     path: Path,
     trust_status: TrustStatus,
 ) -> tuple[SkillMeta, str]:
+    entry, body = load_skill_entry(raw, path=path, trust_status=trust_status, allow_catalog=False)
+    assert isinstance(entry, SkillMeta)
+    return entry, body
+
+
+def is_catalog_only(data: dict) -> bool:
+    """True when the frontmatter declares none of the orchestration fields."""
+    return not (set(data) & KERNEL_KEYS)
+
+
+def load_skill_entry(
+    raw: bytes,
+    *,
+    path: Path,
+    trust_status: TrustStatus,
+    allow_catalog: bool = True,
+) -> tuple[SkillMeta | CatalogEntry, str]:
+    """Parse one SKILL.md.
+
+    A file that declares any orchestration field must satisfy the full
+    contract. A file with only name and description becomes a CatalogEntry
+    when allow_catalog is true.
+    """
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        data, body = split_frontmatter(raw.decode("utf-8-sig"))
+        data, body = split_frontmatter(decode_skill_bytes(raw))
+        if allow_catalog and is_catalog_only(data):
+            return _catalog_entry(data, path=path, digest=digest, size=len(raw), trust_status=trust_status), body
         front = parse_frontmatter(data)
     except ValueError as exc:
         raise SkillParseError(str(path), [str(exc)]) from exc
@@ -429,6 +557,30 @@ def load_skill_bytes(
         trust_status=trust_status,
     )
     return meta, body
+
+
+def _catalog_entry(data: dict, *, path: Path, digest: str, size: int, trust_status: TrustStatus) -> CatalogEntry:
+    name = data.get("name")
+    name = "" if name is None else str(name).strip()
+    description = data.get("description")
+    description = "" if description is None else str(description).strip()
+    problems: list[str] = []
+    if not name:
+        problems.append("missing name")
+    elif not NAME_RE.fullmatch(name) or len(name) > 64:
+        problems.append("name must be lowercase letters, numbers, and hyphens")
+    if not description:
+        problems.append("missing description")
+    if problems:
+        raise ValueError("; ".join(problems))
+    return CatalogEntry(
+        name=name,
+        description=description,
+        path=str(path.resolve()),
+        content_sha256=digest,
+        byte_size=size,
+        trust_status=trust_status,
+    )
 
 
 def load_skill_file(path: Path, *, trust_status: TrustStatus) -> tuple[SkillMeta, str]:

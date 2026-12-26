@@ -42,6 +42,11 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run the same strict checks as doctor",
     )
+    doctor_p.add_argument(
+        "--strict",
+        action="store_true",
+        help="Treat catalog-only skills (name and description only) as errors",
+    )
 
     trust_p = sub.add_parser("trust", help="Trust a skill directory")
     trust_p.add_argument("path")
@@ -106,6 +111,13 @@ def _catalog(report: IndexReport) -> str:
         if len(summary) > 180:
             summary = summary[:177] + "..."
         lines.append(f"{meta.name}\t{meta.type.value}\t{read_only}\t{meta.byte_size}\t{summary}")
+    if report.catalog_only:
+        lines.append(f"catalog_only: {len(report.catalog_only)} (listed, not executable)")
+        for entry in report.catalog_only:
+            description = " ".join(entry.description.split())
+            if len(description) > 180:
+                description = description[:177] + "..."
+            lines.append(f"{entry.name}\t-\t-\t{entry.byte_size}\t{description}")
     if report.skipped_untrusted:
         lines.append(f"skipped_untrusted: {len(report.skipped_untrusted)}")
         for item in report.skipped_untrusted:
@@ -146,14 +158,21 @@ def main(argv: list[str] | None = None) -> int:
             # --deep is the documented name for this same strict check.
             _ = args.deep
             engine = make_engine(state_dir)
-            errors, warnings, metas = engine.doctor([Path(path) for path in args.paths])
+            report = engine.doctor([Path(path) for path in args.paths], strict=args.strict)
+            errors, warnings = report.errors, report.warnings
             if args.json:
                 _emit(
-                    {"count": len(metas), "errors": errors, "warnings": warnings},
+                    {
+                        "count": len(report.metas),
+                        "catalog_only": [entry.name for entry in report.catalog_only],
+                        "errors": errors,
+                        "warnings": warnings,
+                    },
                     True,
                 )
             else:
-                print(f"skills: {len(metas)}")
+                print(f"skills: {len(report.metas)}")
+                print(f"catalog_only: {len(report.catalog_only)}")
                 print(f"errors: {len(errors)}")
                 for item in errors:
                     print(f"- {item}")

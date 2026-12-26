@@ -1,5 +1,5 @@
 ---
-name: skill-orchestration
+name: skillmesh
 description: >-
   Progressively discovers, prunes, fuses, and schedules local Agent Skills for
   one task instead of injecting every SKILL.md into context. Use when a task
@@ -32,7 +32,7 @@ io_schema:
   outputs: ["receipt"]
 ---
 
-# Skill Orchestration
+# SkillMesh
 
 先看目录，再读正文。写操作由内核执行，不把节点交回宿主自由发挥。不要把技能库整库塞进上下文。
 
@@ -77,6 +77,8 @@ python -m adapters.embedded.cli doctor --deep <skills-root>
 ```
 
 有 error 的技能库不能执行。`doctor --deep` 和 `doctor` 做同一套严格检查。doctor 拦截缺字段、互斥却互相依赖、`depends_on` 成环，以及 `*:default` / `*:global` / `*:all` 这类泛化锁键。字段规则以 [contract.md](references/contract.md) 为准，实现在 `core/schema.py`。
+
+只有 `name` 和 `description` 的 skill 是 `catalog_only`：能列出、能体检，不能执行。需要执行时补全契约字段；`doctor --strict` 会把它们列成 error。
 
 ### 3. 计划
 

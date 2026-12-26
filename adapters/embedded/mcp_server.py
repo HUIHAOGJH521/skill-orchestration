@@ -25,6 +25,7 @@ def _report_payload(report: IndexReport) -> dict:
         "invalid": report.invalid,
         "notes": report.notes,
         "skills": [meta.model_dump(mode="json") for meta in report.skills],
+        "catalog_only": [entry.model_dump(mode="json") for entry in report.catalog_only],
     }
 
 

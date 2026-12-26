@@ -323,9 +323,9 @@ def _expand_one(
     needed: list[str],
     budget: int,
 ) -> tuple[str, bool, list[str], list[str], int]:
-    from core.schema import split_frontmatter
+    from core.schema import decode_skill_bytes, read_skill_text, split_frontmatter
 
-    raw = Path(meta.path).read_text(encoding="utf-8-sig")
+    raw = read_skill_text(Path(meta.path))
     _data, body = split_frontmatter(raw)
     skill_root = Path(meta.path).resolve().parent
     ref_root = (skill_root / "references").resolve()
@@ -378,8 +378,12 @@ def _expand_one(
         if not target.is_file():
             unread.append(f"{rel} (missing)")
             return
+        try:
+            content = decode_skill_bytes(target.read_bytes())
+        except ValueError as exc:
+            unread.append(f"{rel} ({exc})")
+            return
         visiting.add(target)
-        content = target.read_text(encoding="utf-8-sig")
         ok = add("\n" + content)
         visited.add(target)
         if not ok:

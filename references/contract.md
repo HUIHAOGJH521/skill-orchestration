@@ -40,3 +40,7 @@ io_schema:
 - `conflicts_with` 的双方不能同时被选中。若一边 `depends_on` 另一边，doctor 直接报互斥共存。
 - `depends_on` 成环则 doctor 失败，规划时 Kahn 算法也会拒绝。
 - 宿主仍然可以保留 `description`。内核忽略它，目录摘要用 `summary`。
+
+## 只有 name 和 description 的 skill
+
+frontmatter 里没有任何编排字段（上面除 `name`、`version` 以外的字段）时，skill 记为 `catalog_only`。它需要合法的 `name` 和非空的 `description`，能进入目录和 doctor，但不会被路由或执行。写了任意一个编排字段就必须写全。
